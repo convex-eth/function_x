@@ -325,9 +325,10 @@ contract("Deploy Pools", async accounts => {
     // await deployRebalancePool("0xA04d761adad1029e4f2F60ac973a76c5307EfceA", "RebalancePool - cvxUSD xCVX","cvxusd");
 
     // await deployERC20Pool("0x7a505e920d5d7E4b402D9Ee345fB7E8Cdc265262", "CurveConvex LP - trifxusd");
+    await deployERC20Pool("0x6FcFe767c479ef1f2d8c7A4b27e2aBaDD355910F", "CurveConvex LP - fxSAVE/scrvusd");
 
 
-    await deployERC20Pool("0xEd92dDe3214c24Ae04F5f96927E3bE8f8DbC3289", "fxBASE");
+    // await deployERC20Pool("0xEd92dDe3214c24Ae04F5f96927E3bE8f8DbC3289", "fxBASE");
 
     console.log("data:");
     console.log(JSON.stringify(deployedData, null, 4));
