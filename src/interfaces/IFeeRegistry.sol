@@ -2,9 +2,7 @@
 pragma solidity 0.8.10;
 
 interface IFeeRegistry{
-    function cvxfxnIncentive() external view returns(uint256);
-    function cvxIncentive() external view returns(uint256);
-    function platformIncentive() external view returns(uint256);
+    function setFees(uint256 _fees) external;
     function totalFees() external view returns(uint256);
     function maxFees() external view returns(uint256);
     function feeDeposit() external view returns(address);

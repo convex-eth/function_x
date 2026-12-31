@@ -22,7 +22,7 @@ contract StakingProxyERC20 is StakingProxyBase, ReentrancyGuard{
 
     //vault version
     function vaultVersion() external pure override returns(uint256){
-        return 1;
+        return 2;
     }
 
     //initialize vault
@@ -85,42 +85,28 @@ contract StakingProxyERC20 is StakingProxyBase, ReentrancyGuard{
     }
 
 
-    //return earned tokens on staking contract and any tokens that are on this vault
+    //Checkpoint the gauge for an up-to-date quote without minting or moving rewards.
     function earned() external override returns (address[] memory token_addresses, uint256[] memory total_earned) {
-        //get list of reward tokens
-        address[] memory rewardTokens = IFxnGauge(gaugeAddress).getActiveRewardTokens();
+        IFxnGauge gauge = IFxnGauge(gaugeAddress);
+        gauge.user_checkpoint(address(this));
+        address[] memory rewardTokens = gauge.getActiveRewardTokens();
+        IRewards.EarnedData[] memory extraRewards = IRewards(rewards).claimableRewards(address(this));
+        token_addresses = new address[](1 + rewardTokens.length + extraRewards.length);
+        total_earned = new uint256[](token_addresses.length);
 
-        //create array of rewards on gauge, rewards on extra reward contract, and fxn that is minted
-        address _rewards = rewards;
-        token_addresses = new address[](rewardTokens.length + IRewards(_rewards).rewardTokenLength() + 1);// +1 for fxn
-        total_earned = new uint256[](rewardTokens.length + IRewards(_rewards).rewardTokenLength() + 1); // +1 for fxn
-
-        //simulate claiming
-
-        //mint fxn
-        try IFxnTokenMinter(fxnMinter).mint(gaugeAddress){}catch{}
-        
-        //check fxn
+        //Both counters are cumulative. Only unminted FXN plus the vault balance is subject to fees.
+        uint256 pending = gauge.integrate_fraction(address(this))
+            - IFxnTokenMinter(fxnMinter).minted(address(this), address(gauge));
         token_addresses[0] = fxn;
-        //remove fee (assumes all fxn on vault came from minting)
-        total_earned[0] = IERC20(fxn).balanceOf(address(this)) * (FEE_DENOMINATOR - IFeeRegistry(feeRegistry).totalFees()) / FEE_DENOMINATOR;
+        total_earned[0] = _netFxn(IERC20(fxn).balanceOf(address(this)) + pending);
 
-        //claim other rewards on gauge to this address to tally
-        IFxnGauge(gaugeAddress).claim(address(this),address(this));
-
-        //get balance of tokens
+        //The gauge pays extras directly to the owner, including any additional FXN.
         for(uint256 i = 0; i < rewardTokens.length; i++){
             token_addresses[i+1] = rewardTokens[i];
-            if(rewardTokens[i] == fxn){
-                //if more fxn was distributed as an extra reward, add difference of current-minted
-                total_earned[i+1] = IERC20(rewardTokens[i]).balanceOf(address(this)) - total_earned[0];
-            }else{
-                total_earned[i+1] = IERC20(rewardTokens[i]).balanceOf(address(this));
-            }
+            total_earned[i+1] = gauge.claimable(address(this), rewardTokens[i]);
         }
 
-        //also add an extra rewards from convex's side
-        IRewards.EarnedData[] memory extraRewards = IRewards(_rewards).claimableRewards(address(this));
+        //Append Convex rewards after the gauge slots.
         for(uint256 i = 0; i < extraRewards.length; i++){
             token_addresses[i+rewardTokens.length+1] = extraRewards[i].token;
             total_earned[i+rewardTokens.length+1] = extraRewards[i].amount;

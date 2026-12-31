@@ -115,6 +115,11 @@ contract StakingProxyBase is IProxyVault{
         }
     }
 
+    //Match _processFxn: round the fee down, not the owner's remainder.
+    function _netFxn(uint256 _gross) internal view returns(uint256){
+        return _gross - _gross * IFeeRegistry(feeRegistry).totalFees() / FEE_DENOMINATOR;
+    }
+
     //apply fees to fxn and send remaining to owner
     function _processFxn() internal{
 

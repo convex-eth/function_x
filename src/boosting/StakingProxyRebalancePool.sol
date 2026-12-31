@@ -31,7 +31,7 @@ contract StakingProxyRebalancePool is StakingProxyBase, ReentrancyGuard{
 
     //vault version
     function vaultVersion() external pure override returns(uint256){
-        return 2;
+        return 3;
     }
 
     //initialize vault
@@ -141,7 +141,7 @@ contract StakingProxyRebalancePool is StakingProxyBase, ReentrancyGuard{
             token_addresses[i] = rewardTokens[i];
             if(rewardTokens[i] == fxn){
                 //remove boost fee here as boosted fxn is distributed via extra rewards
-                total_earned[i] = IERC20(fxn).balanceOf(address(this)) * (FEE_DENOMINATOR - IFeeRegistry(feeRegistry).totalFees()) / FEE_DENOMINATOR;
+                total_earned[i] = _netFxn(IERC20(fxn).balanceOf(address(this)));
             }else{
                 total_earned[i] = IERC20(rewardTokens[i]).balanceOf(address(this));
             }
@@ -153,6 +153,9 @@ contract StakingProxyRebalancePool is StakingProxyBase, ReentrancyGuard{
             token_addresses[i+rewardTokens.length] = extraRewards[i].token;
             total_earned[i+rewardTokens.length] = extraRewards[i].amount;
         }
+
+        // earned() can be sent as a transaction. Forward gauge extras after tallying, leaving FXN for getReward().
+        _transferTokens(rewardTokens);
     }
 
     /*

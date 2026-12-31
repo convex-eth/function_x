@@ -1,8 +1,20 @@
+# Foundry artifacts
+/out/
+/cache/
+/broadcast/
+/deployments/
+/coverage/
+/lcov.info
+
+# Local credentials and legacy tooling
+.env
+.env.*
+!.env.example
+.secret
+.etherscanApi
+.api_keys
 config.json
 node_modules
 stats.json
 contracts/build
-contracts/.secret
-contracts/.etherscanApi
-contracts/.api_keys
 contracts/package-lock.json

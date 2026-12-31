@@ -3,9 +3,13 @@ pragma solidity 0.8.10;
 
 
 import "./interfaces/IStaker.sol";
+import "./interfaces/IFeeDistro.sol";
+import "./interfaces/IFeeRegistry.sol";
 import "./interfaces/IFeeReceiver.sol";
 import "./interfaces/IPoolRegistry.sol";
 import "./interfaces/IProxyVault.sol";
+import {IFxnGauge} from "./interfaces/IFxnGauge.sol";
+import {StakingProxyBase} from "./boosting/StakingProxyBase.sol";
 import '@openzeppelin/contracts/token/ERC20/IERC20.sol';
 import '@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol';
 
@@ -36,8 +40,7 @@ contract Booster{
     address public feeToken;
     address public feeDistro;
     address public boostFeeQueue;
-
-    // mapping(address=>mapping(address=>bool)) public feeClaimMap;
+    address public votingDelegate;
 
 
     constructor(address _proxy, address _depositor, address _cvxfxn, address _poolReg, address _feeReg) {
@@ -59,8 +62,13 @@ contract Booster{
         _;
     }
 
+    modifier onlyVoter() {
+        require(msg.sender == owner || (msg.sender != address(0) && msg.sender == votingDelegate), "!v_auth");
+        _;
+    }
+
     modifier onlyPoolManager() {
-        require(poolManager == msg.sender, "!pool_auth");
+        require(msg.sender == owner || (msg.sender != address(0) && msg.sender == poolManager), "!pool_auth");
         _;
     }
 
@@ -92,9 +100,10 @@ contract Booster{
     }
 
     //make execute() calls to the proxy voter
-    function _proxyCall(address _to, bytes memory _data) internal{
-        (bool success,) = IStaker(proxy).execute(_to,uint256(0),_data);
+    function _proxyCall(address _to, bytes memory _data) internal returns (bytes memory){
+        (bool success, bytes memory result) = IStaker(proxy).execute(_to,uint256(0),_data);
         require(success, "Proxy Call Fail");
+        return result;
     }
 
     //set fee queue for vefxn
@@ -126,8 +135,15 @@ contract Booster{
         emit Shutdown();
     }
 
+    // Set to zero to return to owner-only voting.
+    function setVotingDelegate(address _voter) external onlyOwner{
+        votingDelegate = _voter;
+        emit VotingDelegateChanged(_voter);
+    }
+
     //vote for gauge weights
-    function voteGaugeWeight(address _controller, address[] calldata _gauge, uint256[] calldata _weight) external onlyOwner{
+    function voteGaugeWeight(address _controller, address[] calldata _gauge, uint256[] calldata _weight) external onlyVoter{
+        require(_gauge.length == _weight.length, "length mismatch");
         for(uint256 i = 0; i < _gauge.length; ){
             bytes memory data = abi.encodeWithSelector(bytes4(keccak256("vote_for_gauge_weights(address,uint256)")), _gauge[i], _weight[i]);
             _proxyCall(_controller,data);
@@ -140,8 +156,8 @@ contract Booster{
         _proxyCall(cvxfxn,data);
     }
 
-    //set voting delegate
-    function setDelegate(address _delegateContract, address _delegate, bytes32 _space) external onlyOwner{
+    // Set the proxy's delegate in an external voting registry.
+    function setDelegate(address _delegateContract, address _delegate, bytes32 _space) external onlyVoter{
         bytes memory data = abi.encodeWithSelector(bytes4(keccak256("setDelegate(bytes32,address)")), _space, _delegate);
         _proxyCall(_delegateContract,data);
         emit DelegateSet(_delegate);
@@ -161,12 +177,10 @@ contract Booster{
         emit Recovered(_tokenAddress, _tokenAmount);
     }
 
-    //set fees on user vaults
-    function setPoolFees(uint256 _cvxfxs, uint256 _cvx, uint256 _platform) external onlyOwner{
+    //set the total vault fee in basis points; the registry enforces the cap
+    function setPoolFees(uint256 _fees) external onlyOwner{
         require(!isShutdown,"shutdown");
-
-        bytes memory data = abi.encodeWithSelector(bytes4(keccak256("setFees(uint256,uint256,uint256)")), _cvxfxs, _cvx, _platform);
-        _proxyCall(feeRegistry,data);
+        _proxyCall(feeRegistry, abi.encodeWithSelector(IFeeRegistry.setFees.selector, _fees));
     }
 
     //set fee deposit address for all user vaults
@@ -182,8 +196,16 @@ contract Booster{
         emit BoostFeeQueueChanged(_deposit);
     }
 
-    //add pool on registry
-    function addPool(address _implementation, address _stakingAddress, address _stakingToken) external onlyPoolManager{
+    // The manager lists liquidity gauges. Only the owner can register a rebalance pool directly.
+    function addPool(address _implementation, address _stakingAddress, address _stakingToken) external onlyPoolManager {
+        require(!isShutdown, "shutdown");
+        if(IProxyVault(_implementation).vaultType() == IProxyVault.VaultType.RebalancePool){
+            require(msg.sender == owner, "!o_auth");
+            require(StakingProxyBase(_implementation).poolRegistry() == poolRegistry, "wrong registry");
+            require(_stakingToken.code.length != 0 && IFxnGauge(_stakingAddress).asset() == _stakingToken, "wrong asset");
+        }else{
+            require(msg.sender == poolManager, "!pool_auth");
+        }
         IPoolRegistry(poolRegistry).addPool(_implementation, _stakingAddress, _stakingToken);
     }
 
@@ -192,8 +214,8 @@ contract Booster{
         IPoolRegistry(poolRegistry).setRewardImplementation(_impl);
     }
 
-    //deactivate a pool
-    function deactivatePool(uint256 _pid) external onlyPoolManager{
+    // The owner can deactivate directly even if the manager only supports listings.
+    function deactivatePool(uint256 _pid) external onlyPoolManager {
         IPoolRegistry(poolRegistry).deactivatePool(_pid);
     }
 
@@ -225,10 +247,20 @@ contract Booster{
 
     //claim fees for vefxn
     function claimFees() external {
-        require(feeQueue != address(0),"!queue");
+        address queue = feeQueue;
+        address token = feeToken;
+        require(queue != address(0),"!queue");
+        require(feeDistro.code.length != 0, "!distro");
 
-        IStaker(proxy).claimFees(feeDistro, feeToken, feeQueue);
-        IFeeReceiver(feeQueue).processFees();
+        _proxyCall(feeDistro, abi.encodeWithSelector(IFeeDistro.claim.selector));
+
+        // Anyone can claim on behalf of the proxy, so include fees already there.
+        uint256 balance = IERC20(token).balanceOf(proxy);
+        if(balance != 0){
+            bytes memory result = _proxyCall(token, abi.encodeWithSelector(IERC20.transfer.selector, queue, balance));
+            require(result.length == 0 || abi.decode(result, (bool)), "Fee transfer failed");
+        }
+        IFeeReceiver(queue).processFees();
     }
 
     //claim fees for boosting
@@ -249,6 +281,7 @@ contract Booster{
     event RewardManagerChanged(address indexed _address);
     event PoolManagerChanged(address indexed _address);
     event Shutdown();
+    event VotingDelegateChanged(address indexed _voter);
     event DelegateSet(address indexed _address);
     event Recovered(address indexed _token, uint256 _amount);
 }

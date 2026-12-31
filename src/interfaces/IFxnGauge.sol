@@ -4,6 +4,8 @@ pragma solidity >=0.8.0;
 interface IFxnGauge{
 
     //basics
+    function controller() external view returns(address);
+    function isActive() external view returns(bool);
     function stakingToken() external view returns(address);
     function totalSupply() external view returns(uint256);
     function workingSupply() external view returns(uint256);
@@ -32,6 +34,7 @@ interface IFxnGauge{
     //rewards
     function rewardData(address _token) external view returns(uint96 queued, uint80 rate, uint40 lastUpdate, uint40 finishAt);
     function getActiveRewardTokens() external view returns (address[] memory _rewardTokens);
+    function claimable(address account, address token) external view returns (uint256);
     function rewardReceiver(address account) external view returns (address);
     function setRewardReceiver(address _newReceiver) external;
     function claim() external;
